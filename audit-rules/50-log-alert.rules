@@ -1,0 +1,38 @@
+## /etc/audit/rules.d/50-log-alert.rules — keys starting with la_ are emailed by log-alert
+## -i: keep loading if a watched path doesn't exist yet
+-i
+
+# accounts and passwords
+-a always,exit -F arch=b64 -F path=/etc/passwd -F perm=wa -F euid=0 -k la_identity
+-a always,exit -F arch=b64 -F path=/etc/shadow -F perm=wa -F euid=0 -k la_identity
+-a always,exit -F arch=b64 -F path=/etc/group -F perm=wa -F euid=0 -k la_identity
+-a always,exit -F arch=b64 -F path=/etc/gshadow -F perm=wa -F euid=0 -k la_identity
+
+# privilege
+-a always,exit -F arch=b64 -F path=/etc/sudoers -F perm=wa -F euid=0 -k la_privilege
+-a always,exit -F arch=b64 -F dir=/etc/sudoers.d -F perm=wa -F euid=0 -k la_privilege
+-a always,exit -F arch=b64 -F path=/etc/ssh/sshd_config -F perm=wa -F euid=0 -k la_privilege
+-a always,exit -F arch=b64 -F dir=/etc/pam.d -F perm=wa -F euid=0 -k la_privilege
+
+# system-wide persistence (things that start automatically)
+-a always,exit -F arch=b64 -F dir=/etc/systemd/system -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/etc/cron.d -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/etc/cron.hourly -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/etc/cron.daily -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/etc/cron.weekly -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/var/spool/cron -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/etc/xdg/autostart -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F dir=/etc/profile.d -F perm=wa -F euid=0 -k la_persistence
+-a always,exit -F arch=b64 -F path=/etc/ld.so.preload -F perm=wa -F euid=0 -k la_persistence
+
+# your own startup locations
+-w /home/USERNAME/.config/autostart     -p wa -k la_user_persistence
+-w /home/USERNAME/.config/systemd/user  -p wa -k la_user_persistence
+-w /home/USERNAME/.ssh                  -p wa -k la_user_persistence
+-w /home/USERNAME/.bashrc               -p wa -k la_user_persistence
+-w /home/USERNAME/.bash_profile         -p wa -k la_user_persistence
+-w /home/USERNAME/.profile              -p wa -k la_user_persistence
+
+# kernel modules and eBPF programs (where modern rootkits live)
+-a always,exit -F arch=b64 -S init_module,finit_module -k la_kmod
+-a always,exit -F arch=b64 -S bpf -F a0=5 -k la_bpf

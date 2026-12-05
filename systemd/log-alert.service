@@ -1,0 +1,13 @@
+[Unit]
+Description=Live security alerts from the journal and audit log (email)
+After=systemd-journald.service auditd.service network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/log-alert
+Restart=always
+RestartSec=15
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

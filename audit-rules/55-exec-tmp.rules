@@ -1,0 +1,9 @@
+## Programs run from temp/download folders — emailed by log-alert (keys starting with la_)
+-a always,exit -F arch=b64 -F dir=/tmp -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b32 -F dir=/tmp -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b64 -F dir=/var/tmp -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b32 -F dir=/var/tmp -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b64 -F dir=/dev/shm -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b32 -F dir=/dev/shm -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b64 -F dir=/home/USERNAME/Downloads -F perm=x -k la_exec_tmp
+-a always,exit -F arch=b32 -F dir=/home/USERNAME/Downloads -F perm=x -k la_exec_tmp

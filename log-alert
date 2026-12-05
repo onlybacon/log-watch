@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# log-alert — follow the systemd journal and the audit log; email high-risk events.
+# License: GPL-3.0-or-later. https://github.com/onlybacon/log-watch
+#   log-alert            run (as the log-alert.service)
+#   log-alert --test     send a test email
+#   log-alert --stdin    read lines from stdin instead (testing); DRY=1 prints instead of mailing
+set -uo pipefail
+C=${LOG_ALERT_DIR:-/etc/log-alert}
+. "$C/alert.conf"
+[ -n "${EMAIL:-}" ] || { echo "log-alert: set EMAIL in $C/alert.conf" >&2; exit 1; }
+BATCH_SECONDS=${BATCH_SECONDS:-60}; MAX_MAILS_PER_HOUR=${MAX_MAILS_PER_HOUR:-6}; MAX_LINES=${MAX_LINES:-60}
+HOST="$(cat /etc/hostname 2>/dev/null || hostname)"
+AUDIT_LOG=/var/log/audit/audit.log
+
+send_mail() {  # subject, body on stdin
+  if [ "${DRY:-0}" = 1 ]; then echo "--- MAIL: $1"; cat; return 0; fi
+  mail -s "$1" "$EMAIL" || echo "log-alert: mail failed" >&2
+}
+
+if [ "${1:-}" = --test ]; then
+  printf 'This is a test from log-alert on %s.\nIf you can read this, live alerts will reach you.\n' "$HOST" \
+    | send_mail "[$HOST] log-alert test" && echo "test email sent to $EMAIL"
+  exit 0
+fi
+
+labels=(); regexes=(); ignores=()
+while IFS= read -r l; do
+  [[ "$l" =~ ^[[:space:]]*(#|$) ]] && continue
+  labels+=("$(echo "${l%%|*}" | xargs)"); regexes+=("$(echo "${l#*|}" | sed 's/^[[:space:]]*//')")
+done < "$C/patterns.conf"
+while IFS= read -r l; do
+  [[ "$l" =~ ^[[:space:]]*(#|$) ]] && continue; ignores+=("$l")
+done < "$C/ignore.conf"
+
+ignored() { local r; for r in "${ignores[@]}"; do [[ "$1" =~ $r ]] && return 0; done; return 1; }
+
+# turn one audit SYSCALL record into a readable line
+audit_line() {
+  local raw="$1" key exe comm auid id name user
+  key=$(sed -n 's/.* key="\([^"]*\)".*/\1/p' <<<"$raw")
+  exe=$(sed -n 's/.* exe="\([^"]*\)".*/\1/p' <<<"$raw")
+  comm=$(sed -n 's/.* comm="\([^"]*\)".*/\1/p' <<<"$raw")
+  auid=$(sed -n 's/.* auid=\([0-9]*\).*/\1/p' <<<"$raw")
+  id=$(sed -n 's/.*msg=audit(\([0-9.]*:[0-9]*\)).*/\1/p' <<<"$raw")
+  if [ -z "$auid" ] || [ "$auid" = 4294967295 ]; then user=unset; else user=$(getent passwd "$auid" | cut -d: -f1); user=${user:-$auid}; fi
+  name=""
+  if [ -n "$id" ] && command -v ausearch >/dev/null; then
+    sleep 0.2   # let auditd write the PATH records of this event
+    name=$(ausearch -a "${id#*:}" -i 2>/dev/null | grep -oE ' name=[^ ]+' | grep -v 'name=(null)' | sed 's/ name=//' | sort -u | tr '\n' ' ')
+  fi
+  printf 'AUDIT key=%s user=%s exe=%s comm=%s path=%s' "$key" "$user" "$exe" "$comm" "${name% }"
+}
+
+buf=(); first=0; sent_times=()
+
+flush() {
+  (( ${#buf[@]} )) || return 0
+  local now=$(date +%s) t keep=()
+  for t in "${sent_times[@]}"; do (( now - t < 3600 )) && keep+=("$t"); done
+  sent_times=("${keep[@]}")
+  if (( ${#sent_times[@]} >= MAX_MAILS_PER_HOUR )); then return 0; fi   # hold until the hour frees up
+  local n=${#buf[@]} subj
+  local cats; cats=$(printf '%s\n' "${buf[@]}" | sed -n 's/^\[\([^]]*\)\].*/\1/p' | sort | uniq -c | sort -rn | awk '{c=$1; $1=""; printf "%s%s (%d)", (NR>1?", ":""), substr($0,2), c}')
+  subj="[$HOST] security alert: $cats"
+  {
+    printf 'log-alert on %s — %d event(s)\n\n' "$HOST" "$n"
+    printf '%s\n' "${buf[@]:0:$MAX_LINES}"
+    (( n > MAX_LINES )) && printf '\n… and %d more. See: journalctl --since "-1h"   and   sudo ausearch -k la_ -i --start recent\n' $((n - MAX_LINES))
+    printf '\nIf this was you (e.g. you ran sudo, edited a file, installed something), no action is needed.\n'
+    printf 'To stop an alert type: add a regex to /etc/log-alert/ignore.conf, then: sudo systemctl restart log-alert\n'
+  } | send_mail "$subj"
+  sent_times+=("$now"); buf=(); first=0
+}
+
+handle() {
+  local line="$1" i out
+  if [[ "$line" == type=SYSCALL* && "$line" == *' key="la_'* ]]; then
+    out=$(audit_line "$line")
+    ignored "$out" && return
+    local k; k=$(sed -n 's/^AUDIT key=la_\([^ ]*\).*/\1/p' <<<"$out")
+    buf+=("[$k] $(date '+%F %T') $out")
+  elif [[ "$line" == type=* ]]; then
+    return
+  else
+    [[ "$line" == *"log-alert["* ]] && return
+    for i in "${!regexes[@]}"; do
+      if [[ "$line" =~ ${regexes[$i]} ]]; then
+        ignored "$line" && return
+        buf+=("[${labels[$i]}] $line"); break
+      fi
+    done
+  fi
+  (( ${#buf[@]} )) && (( first == 0 )) && first=$(date +%s)
+}
+
+loop() {
+  local line rc
+  while :; do
+    if IFS= read -r -t 5 line; then
+      handle "$line"
+    else
+      rc=$?
+      if (( rc <= 128 )); then flush; break; fi    # end of input
+    fi
+    if (( first > 0 )) && (( $(date +%s) - first >= BATCH_SECONDS )); then flush; fi
+  done
+}
+
+if [ "${1:-}" = --stdin ]; then BATCH_SECONDS=999999; loop; flush; exit 0; fi
+
+echo "log-alert: watching journal$( [ -r "$AUDIT_LOG" ] && echo ' and audit log'), mailing $EMAIL"
+{
+  journalctl -f -n0 -q -o short-iso --no-hostname &
+  if [ -r "$AUDIT_LOG" ]; then tail -n0 -F "$AUDIT_LOG" 2>/dev/null & fi
+  wait
+} | loop
